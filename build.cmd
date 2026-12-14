@@ -15,7 +15,7 @@ if not exist %binFolder% (
 
 go clean
 go mod download
-go build -o %binFolder%\greenplum_exporter.exe
+go build -ldflags "-s -w" -o %binFolder%\greenplum_exporter.exe .
 
 echo "build over!"
 :exit

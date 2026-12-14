@@ -1,44 +1,158 @@
 package collector
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
-	_ "github.com/lib/pq"
-	"github.com/prometheus/client_golang/prometheus"
-	"greenplum-exporter/stopwatch"
-	logger "github.com/prometheus/common/log"
-	"os"
+	"regexp"
+	"strconv"
 	"sync"
 	"time"
+
+	_ "github.com/lib/pq"
+	"github.com/prometheus/client_golang/prometheus"
+
+	"greenplum-exporter/stopwatch"
 )
 
-const verMajorSql=`select (select regexp_matches((select (select regexp_matches((select version()), 'Greenplum Database \d{1,}\.\d{1,}\.\d{1,}'))[1] as version), '\d{1,}'))[1];`
+// Options holds tunables shared by the scrapers.
+type Options struct {
+	// ScrapeTimeout is the timeout applied to each scraper.
+	ScrapeTimeout time.Duration
+	// LongRunningQuerySeconds is the threshold for greenplum_cluster_queries_long_running.
+	LongRunningQuerySeconds int
+	// TableHealthLimit is the max number of tables per database reported by the table_health scraper.
+	TableHealthLimit int
+	// TableHealthMinDeadRatio is the min dead tuple ratio (percent) for a table to be reported.
+	TableHealthMinDeadRatio float64
+	// TableSkewMinSizeMB is the min table size for the table_skew scraper.
+	TableSkewMinSizeMB int
+	// LockQueryLength truncates the query label of greenplum_server_locks_table_detail (0 = no limit).
+	LockQueryLength int
+	// ExcludeDatabases is skipped by the per-database scrapers.
+	ExcludeDatabases []string
+}
 
-// 定义采集器数据类型结构体
+var (
+	options = Options{
+		ScrapeTimeout:           30 * time.Second,
+		LongRunningQuerySeconds: 120,
+		TableHealthLimit:        20,
+		TableHealthMinDeadRatio: 10,
+		LockQueryLength:         512,
+		TableSkewMinSizeMB:      1024,
+	}
+
+	// dataSourceName is the DSN of the coordinator (set by NewCollector).
+	dataSourceName string
+)
+
+// VersionInfo describes the connected cluster.
+type VersionInfo struct {
+	Edition       string // "WarehousePG", "Greenplum Database", ...
+	Version       string // "7.6.2"
+	Major         int    // 7
+	ServerVersion string // underlying PostgreSQL version, "12.12"
+	Full          string // output of version()
+}
+
+// version() of WHPG 7 looks like:
+//
+//	PostgreSQL 12.12 (Greenplum Database 7.6.2-WHPG build commit:...) ... WarehousePG
+var versionRe = regexp.MustCompile(`(Greenplum Database|WarehousePG|Cloudberry Database|Apache Cloudberry)\s+(\d+)\.(\d+)\.(\d+)`)
+
+// parseVersion extracts the version information from the output of version()
+// and server_version_num.
+func parseVersion(full string, serverVersionNum int) VersionInfo {
+	vi := VersionInfo{Full: full}
+
+	if m := versionRe.FindStringSubmatch(full); m != nil {
+		vi.Edition = m[1]
+		vi.Version = m[2] + "." + m[3] + "." + m[4]
+		vi.Major, _ = strconv.Atoi(m[2])
+	}
+
+	if regexp.MustCompile(`(?i)WHPG|WarehousePG`).MatchString(full) {
+		vi.Edition = "WarehousePG"
+	}
+
+	if serverVersionNum > 0 {
+		if serverVersionNum >= 100000 {
+			vi.ServerVersion = fmt.Sprintf("%d.%d", serverVersionNum/10000, serverVersionNum%10000)
+		} else {
+			vi.ServerVersion = fmt.Sprintf("%d.%d.%d", serverVersionNum/10000, serverVersionNum/100%100, serverVersionNum%100)
+		}
+	}
+
+	// Fall back to the PostgreSQL version when the product version can not be
+	// parsed: GP5 = PG 8.3, GP6 = PG 9.4, GP7/WHPG7 = PG 12.
+	if vi.Major == 0 {
+		switch {
+		case serverVersionNum >= 120000:
+			vi.Major = 7
+		case serverVersionNum >= 90400:
+			vi.Major = 6
+		case serverVersionNum > 0:
+			vi.Major = 5
+		}
+	}
+	if vi.Edition == "" {
+		vi.Edition = "unknown"
+	}
+
+	return vi
+}
+
+// GreenPlumCollector implements prometheus.Collector.
 type GreenPlumCollector struct {
 	mu sync.Mutex
 
 	db       *sql.DB
-	ver       int
+	version  VersionInfo
 	metrics  *ExporterMetrics
 	scrapers []Scraper
 }
 
-/**
-* 函数：NewCollector
-* 功能：采集器的生成工厂方法
- */
-func NewCollector(enabledScrapers []Scraper) *GreenPlumCollector {
+var (
+	scraperSuccessDesc = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, subsystemExporter, "scraper_success"),
+		"Whether the last run of the scraper succeeded (1) or failed (0)",
+		[]string{"scraper"}, nil,
+	)
+
+	scraperDurationDesc = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, subsystemExporter, "scraper_duration_seconds"),
+		"Duration of the last run of the scraper",
+		[]string{"scraper"}, nil,
+	)
+
+	buildInfoDesc = prometheus.NewDesc(
+		prometheus.BuildFQName(namespace, subSystemCluster, "version_info"),
+		"Version information of the connected cluster (always 1)",
+		[]string{"edition", "version", "major", "server_version"}, nil,
+	)
+)
+
+// NewCollector creates the collector. dsn is the data source of the coordinator.
+func NewCollector(dsn string, enabledScrapers []Scraper, opts Options) *GreenPlumCollector {
+	dataSourceName = dsn
+	options = opts
+
 	return &GreenPlumCollector{
 		metrics:  NewMetrics(),
 		scrapers: enabledScrapers,
 	}
 }
 
-/**
-* 接口：Collect
-* 功能：抓取最新的数据，传递给channel
- */
+// Describe implements prometheus.Collector.
+func (c *GreenPlumCollector) Describe(ch chan<- *prometheus.Desc) {
+	ch <- c.metrics.greenPlumUp.Desc()
+	ch <- c.metrics.scrapeDuration.Desc()
+	ch <- c.metrics.totalScraped.Desc()
+	ch <- c.metrics.totalError.Desc()
+}
+
+// Collect implements prometheus.Collector.
 func (c *GreenPlumCollector) Collect(ch chan<- prometheus.Metric) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -51,136 +165,105 @@ func (c *GreenPlumCollector) Collect(ch chan<- prometheus.Metric) {
 	ch <- c.metrics.greenPlumUp
 }
 
-/**
-* 接口：Describe
-* 功能：传递结构体中的指标描述符到channel
- */
-func (c *GreenPlumCollector) Describe(ch chan<- *prometheus.Desc) {
-	ch <- c.metrics.greenPlumUp.Desc()
-	ch <- c.metrics.scrapeDuration.Desc()
-	ch <- c.metrics.totalScraped.Desc()
-	ch <- c.metrics.totalError.Desc()
-}
-
-/**
-* 函数：scrape
-* 功能：执行实际的数据抓取
- */
 func (c *GreenPlumCollector) scrape(ch chan<- prometheus.Metric) {
 	start := time.Now()
 	watch := stopwatch.New("scrape")
 
-	// 检查并与Greenplum建立连接
 	c.metrics.totalScraped.Inc()
-	watch.MustStart("check connections")
-	err := c.checkGreenPlumConn()
+
+	watch.MustStart("check connection")
+	err := c.ensureConnection()
 	watch.MustStop()
+
 	if err != nil {
 		c.metrics.totalError.Inc()
 		c.metrics.scrapeDuration.Set(time.Since(start).Seconds())
 		c.metrics.greenPlumUp.Set(0)
-
-		logger.Errorf("check database connection failed, error:%v", err)
-
+		logger.Error("check database connection failed", "err", err)
 		return
 	}
 
-	defer c.db.Close()
-
-	logger.Info("check connections ok!")
 	c.metrics.greenPlumUp.Set(1)
 
-	// 遍历执行MAP中的所有抓取器
+	ch <- prometheus.MustNewConstMetric(buildInfoDesc, prometheus.GaugeValue, 1,
+		c.version.Edition, c.version.Version, strconv.Itoa(c.version.Major), c.version.ServerVersion)
+
 	for _, scraper := range c.scrapers {
-		logger.Info("#### scraping start : " + scraper.Name())
+		logger.Debug("scraping start", "scraper", scraper.Name())
+
+		ctx, cancel := context.WithTimeout(context.Background(), options.ScrapeTimeout)
+		scraperStart := time.Now()
 		watch.MustStart("scraping: " + scraper.Name())
-		err := scraper.Scrape(c.db, ch, c.ver)
+		err := scraper.Scrape(ctx, c.db, ch, c.version.Major)
 		watch.MustStop()
+		cancel()
+
+		ch <- prometheus.MustNewConstMetric(scraperDurationDesc, prometheus.GaugeValue, time.Since(scraperStart).Seconds(), scraper.Name())
 		if err != nil {
-			logger.Errorf("get metrics for scraper:%s failed, error:%v", scraper.Name(), err.Error())
+			c.metrics.totalError.Inc()
+			ch <- prometheus.MustNewConstMetric(scraperSuccessDesc, prometheus.GaugeValue, 0, scraper.Name())
+			logger.Error("scraper failed", "scraper", scraper.Name(), "err", err)
+		} else {
+			ch <- prometheus.MustNewConstMetric(scraperSuccessDesc, prometheus.GaugeValue, 1, scraper.Name())
 		}
-		logger.Info("#### scraping end : " + scraper.Name())
+
+		logger.Debug("scraping end", "scraper", scraper.Name())
 	}
 
 	c.metrics.scrapeDuration.Set(time.Since(start).Seconds())
-
-	logger.Info(fmt.Sprintf("prometheus scraped grennplum exporter successfully at %v, detail elapsed:%s", time.Now(), watch.PrettyPrint()))
+	logger.Info("scrape finished", "elapsed", time.Since(start).String(), "detail", watch.PrettyPrint())
 }
 
-/**
-* 函数：checkGreenPlumConn
-* 功能：检查Greenplum数据库的连接
- */
-func (c *GreenPlumCollector) checkGreenPlumConn() (err error) {
-	if c.db == nil {
-		return c.getGreenPlumConnection()
-	}
+// ensureConnection makes sure c.db is a live connection pool. The pool is
+// kept open between scrapes and re-created when the coordinator goes away
+// (for example after a coordinator failover behind a VIP).
+func (c *GreenPlumCollector) ensureConnection() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 
-	if err = c.getGreenplumMajorVersion(c.db); err == nil {
-		return nil
-	} else {
+	if c.db != nil {
+		if err := c.detectVersion(ctx, c.db); err == nil {
+			return nil
+		}
 		_ = c.db.Close()
 		c.db = nil
-		return c.getGreenPlumConnection()
 	}
-}
-
-/**
-* 函数：getGreenPlumConnection
-* 功能：获取Greenplum数据库的连接
- */
-func (c *GreenPlumCollector) getGreenPlumConnection() error {
-	//使用PostgreSQL的驱动连接数据库，可参考如下教程：
-	//参考：https://blog.csdn.net/u010412301/article/details/85037685
-	dataSourceName := os.Getenv("GPDB_DATA_SOURCE_URL")
 
 	db, err := sql.Open("postgres", dataSourceName)
-
 	if err != nil {
 		return err
 	}
 
-	if err = c.getGreenplumMajorVersion(db); err != nil {
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	db.SetConnMaxLifetime(30 * time.Minute)
+
+	if err := c.detectVersion(ctx, db); err != nil {
 		_ = db.Close()
 		return err
 	}
 
-	db.SetMaxIdleConns(1)
-	db.SetMaxOpenConns(1)
-
+	logger.Info("connected", "edition", c.version.Edition, "version", c.version.Version, "major", c.version.Major,
+		"server_version", c.version.ServerVersion)
 	c.db = db
-
 	return nil
 }
 
-/**
-* 函数：getGreenplumMajorVersion
-* 功能：获取Greenplum数据库的主版本号
- */
-func (c *GreenPlumCollector) getGreenplumMajorVersion(db *sql.DB) error {
-	err := db.Ping()
-
+func (c *GreenPlumCollector) detectVersion(ctx context.Context, db *sql.DB) error {
+	var full string
+	var serverVersionNum int
+	err := db.QueryRowContext(ctx,
+		`SELECT version(), current_setting('server_version_num')::int`).Scan(&full, &serverVersionNum)
 	if err != nil {
-		return err
-	}
-
-	rows, err := db.Query(verMajorSql)
-
-	if err != nil {
-		return err
-	}
-
-	for rows.Next() {
-		var verMajor int
-		errC := rows.Scan(&verMajor)
-		if errC != nil {
-			return errC
+		// GP5 (PG 8.2) has no server_version_num cast issues, but be lenient.
+		if err2 := db.QueryRowContext(ctx, `SELECT version()`).Scan(&full); err2 != nil {
+			return err
 		}
-
-		c.ver=verMajor
 	}
 
-	defer rows.Close()
-
+	c.version = parseVersion(full, serverVersionNum)
+	if c.version.Major == 0 {
+		return fmt.Errorf("unable to detect the Greenplum/WarehousePG version from %q", full)
+	}
 	return nil
 }

@@ -1,0 +1,90 @@
+groups:
+  - name: whpg
+    rules:
+      - alert: WHPGDown
+        expr: greenplum_up == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "Exporter can not connect to the coordinator ({{ $labels.instance }})"
+
+      - alert: WHPGSegmentDown
+        expr: sum by (instance) (greenplum_cluster_segment_count{status="down"}) > 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $value }} segment(s) down"
+
+      - alert: WHPGSegmentNotInPreferredRole
+        expr: greenplum_cluster_segment_promoted_mirror_count > 0
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value }} mirror(s) acting as primary, run gprecoverseg -r"
+
+      - alert: WHPGSegmentNotInSync
+        expr: sum by (instance) (greenplum_cluster_segment_not_in_sync_count) > 0
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value }} segment(s) not synchronized"
+
+      - alert: WHPGStandbyNotStreaming
+        expr: greenplum_cluster_coordinator_count{role="standby",status="up"} == 1 and greenplum_cluster_sync == 0
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "Standby coordinator is configured but not streaming"
+
+      - alert: WHPGCoordinatorFailedOver
+        expr: greenplum_cluster_coordinator_failed_over == 1
+        labels: {severity: warning}
+        annotations:
+          summary: "Coordinator is running on the standby host"
+
+      - alert: WHPGReplicationLag
+        expr: greenplum_replication_replay_lag_bytes > 1024 * 1024 * 1024
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "Replication lag of content {{ $labels.content }} is {{ $value | humanize1024 }}B"
+
+      - alert: WHPGConnectionsHigh
+        expr: greenplum_cluster_total_connections / greenplum_cluster_max_connections > 0.85
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "Connections are above 85% of max_connections"
+
+      - alert: WHPGBlockedQueries
+        expr: greenplum_cluster_queries_blocked > 0
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value }} queries are waiting on locks"
+
+      - alert: WHPGIdleInTransaction
+        expr: greenplum_cluster_idle_in_transaction_max_seconds > 3600
+        labels: {severity: warning}
+        annotations:
+          summary: "A session has been idle in transaction for more than 1 hour"
+
+      - alert: WHPGSegmentDiskLow
+        expr: greenplum_node_segment_disk_free_gb_size < 50
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "Segment host {{ $labels.hostname }} has {{ $value }} GB free"
+
+      - alert: WHPGXidWraparound
+        expr: greenplum_database_xid_age > 1500000000
+        labels: {severity: critical}
+        annotations:
+          summary: "Database {{ $labels.dbname }} XID age {{ $value }}, VACUUM FREEZE needed"
+
+      - alert: WHPGScraperFailed
+        expr: greenplum_exporter_scraper_success == 0
+        for: 15m
+        labels: {severity: info}
+        annotations:
+          summary: "Scraper {{ $labels.scraper }} failed"

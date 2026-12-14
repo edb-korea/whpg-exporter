@@ -1,9 +1,10 @@
 package collector
 
 import (
+	"context"
 	"database/sql"
+
 	"github.com/prometheus/client_golang/prometheus"
-	logger "github.com/prometheus/common/log"
 )
 
 /**
@@ -11,7 +12,7 @@ import (
  */
 
 const (
-	//?????????????????????????????????????
+	// requires a connection to the gpperfmon database
 	fileSystemSql = `select * from diskspace_now;`
 )
 
@@ -41,13 +42,21 @@ func NewDiskScraper() Scraper {
 
 type diskScraper struct{}
 
-func (diskScraper) Name() string {
-	return "filesystem_scraper"
+func (diskScraper) Name() string { return "diskspace" }
+
+func (diskScraper) Help() string {
+	return "gpperfmon diskspace_now: filesystem usage per host (GP5/6 only)"
 }
 
-func (diskScraper) Scrape(db *sql.DB, ch chan<- prometheus.Metric, ver int) error {
-	rows, err := db.Query(fileSystemSql)
-	logger.Infof("Query Database: %s",fileSystemSql)
+func (diskScraper) Scrape(ctx context.Context, db *sql.DB, ch chan<- prometheus.Metric, ver int) error {
+	// gpperfmon was removed in Greenplum 7 / WarehousePG 7.
+	if ver >= 7 {
+		logger.Debug("gpperfmon is not available on 7.x, skip", "scraper", "diskspace")
+		return nil
+	}
+
+	logger.Debug("query database", "sql", fileSystemSql)
+	rows, err := db.QueryContext(ctx, fileSystemSql)
 
 	if err != nil {
 		return err

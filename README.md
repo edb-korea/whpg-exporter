@@ -1,134 +1,263 @@
-# Greenplum-exporter
+# WarehousePG / Greenplum Exporter
 
-基于go语言为Greenplum集成普罗米修斯(prometheus)的监控数据采集器。
+WarehousePG(WHPG) 7.x와 Greenplum 6.x를 위한 Prometheus exporter입니다.
 
-**项目地址：**
+> **원본 소스**
+> 이 저장소는 [tangyibo/greenplum_exporter](https://github.com/tangyibo/greenplum_exporter)
+> (commit [`5eb2898`](https://github.com/tangyibo/greenplum_exporter/commit/5eb2898), Gitee 미러: https://gitee.com/inrgihc/greenplum_exporter)를
+> 기반으로 수정했습니다. 원본의 커밋 이력은 그대로 남아 있으며, 원작자 tangyibo 님께 감사드립니다.
+> 원본 저장소의 `LICENSE` 파일에는 별도의 라이선스가 명시되어 있지 않아(`NOTHING!`) 그대로 두었습니다.
+> 재배포 / 상용 사용 전에는 원작자의 라이선스 정책을 확인하세요.
 
-- Github: https://github.com/tangyibo/greenplum_exporter
+추가 메트릭은 **WarehousePG Enterprise Manager(WEM) 1.6** 이 수집하는 DB 메트릭
+(`/etc/edb/otelcol/whpg_db_metrics.yaml`, `/usr/edb/acp-host-agent/otel-sql/*.sql`)과
+WEM 화면이 사용하는 뷰(`gp_stat_replication`, `pg_stat_all_tables`, `gp_toolkit.gp_resqueue_status` 등)를 참고했으며,
+**SQL 로 얻을 수 있는 것만** 넣었습니다.
 
-- Gitee: https://gitee.com/inrgihc/greenplum_exporter
+## 1. 원본 대비 변경 사항
 
-### 一、编译方法
+### WHPG 7 (PostgreSQL 12 기반) 지원
 
-- centos系统下编译
+| 항목 | 원본 | 변경 |
+|---|---|---|
+| 버전 감지 | `Greenplum Database x.y.z` 문자열만 인식 | `Greenplum Database` / `WarehousePG` / `Cloudberry` 를 인식하고, 실패하면 `server_version_num` 으로 판단 (PG12 → 7, PG9.4 → 6, PG8.3 → 5). `-WHPG` 빌드는 edition 을 `WarehousePG` 로 표시 |
+| 연결 수 (`connections`) | `pg_stat_activity.waiting` 사용 → **7.x 에서 오류** | 7.x 는 `wait_event_type` 으로 대기 판단 (WEM 과 같은 기준: `Lock`, `LWLock`, `BufferPin`, `ResourceGroup`, `ResourceQueue`), `backend_type = 'client backend'` 만 집계 |
+| 테이블 skew | `pg_class.relstorage` 사용 → **7.x 에서 오류** (컬럼 삭제됨) | 7.x 전용 쿼리 분리 |
+| 테이블 bloat | `gp_bloat_diag` (heap 만) | 7.x 는 WEM 과 같이 `pg_stat_all_tables` 의 dead tuple 비율 (heap / AO / AOCO) |
+| gpperfmon 기반 scraper (`system`, `queries`, `dynamic_memory`, `diskspace`) | `system_now` 등 조회 | gpperfmon 은 7.x 에서 제거되었으므로 7.x 에서는 건너뜀 (GP5/6 전용, 기본 비활성) |
+| 버전 조회 SQL | 7.x 에서 `regexp_matches` 를 `COALESCE` 안에서 호출하면 오류 | 스칼라 서브쿼리로 변경 |
 
-(1) 环境安装
-```
-wget https://gomirrors.org/dl/go/go1.14.12.linux-amd64.tar.gz
-tar -C /usr/local -xzf go1.14.12.linux-amd64.tar.gz
-export PATH=$PATH:/usr/local/go/bin
-go env -w GO111MODULE=on
-go env -w GOPROXY=https://goproxy.io,direct
-```
+### 버그 수정
 
-(2) 软件编译
-```
-git clone https://github.com/tangyibo/greenplum_exporter
-cd greenplum_exporter/ && make build
-cd bin && ls -l
-```
+- 매 scrape 마다 DB 연결을 닫고 다시 만들던 문제 → 연결 풀을 유지하고, 끊어지면(coordinator failover 등) 다시 연결
+- `bgwriter` 오류 시 label 개수가 맞지 않아 **panic** 나던 문제
+- `users_total_count` 가 1 크게 나오던 문제 (count 시작값 1)
+- 클라이언트별 연결 수에서 scan 오류가 나도 metric 을 보내던 문제
+- cache hit / commit rate 에서 0 으로 나누기, NULL scan 오류
+- `gp_disk_free` 의 hostname 앞뒤 공백 제거, 정수 나눗셈으로 소수점이 버려지던 문제
+- standby 가 없을 때 오류로 처리되던 문제
+- 다른 DB 접속 시 DSN 에서 `/postgres` 문자열을 단순 치환하던 문제 → URL / key=value 형식 모두 올바르게 처리
+- lock 상세 metric 의 `query` label 길이 제한 (기본 512자, cardinality / 크기 보호)
 
-- docker环境下编译
+### 그 외
 
-```
-git clone https://github.com/tangyibo/greenplum_exporter
-cd greenplum_exporter/
-sh docker-build.sh
-```
+- Go 1.22, `client_golang` 1.20, `kingpin/v2`, 표준 `log/slog` 로 의존성 갱신 (deprecated `prometheus/common/log` 제거)
+- scraper 별 on/off 플래그 (`--[no-]collector.<name>`) 와 timeout (`--scrape.timeout`)
+- scraper 별 성공 여부 / 소요 시간 metric, 클러스터 버전 정보 metric
+- `/` 랜딩 페이지, `/healthz`
+- systemd unit, 환경 파일, Prometheus scrape / alert rule 예시
 
-### 二、 启动采集器
+## 2. 테스트 환경
 
-- centos系统下
+| 항목 | 값 |
+|---|---|
+| DB | WarehousePG 7.6.2 (`PostgreSQL 12.12 (Greenplum Database 7.6.2-WHPG ...)`) |
+| 구성 | coordinator + standby coordinator, segment host 2대 (primary 8 / mirror 8) |
+| 리소스 관리 | `gp_resource_manager = group-v2` |
+| 비교 대상 | WEM 1.6.0, acp-host-agent 1.2.0, edb-otelcol 0.158.0 |
 
-```
-export GPDB_DATA_SOURCE_URL=postgres://gpadmin:password@10.17.20.11:5432/postgres?sslmode=disable
-./greenplum_exporter --web.listen-address="0.0.0.0:9297" --web.telemetry-path="/metrics" --log.level=error
-```
+위 클러스터에서 모든 scraper(기본 비활성 포함 22개)가 오류 없이 동작하는 것을 확인했습니다.
+GP6 / GP5 경로는 원본 쿼리와 WEM 의 `default` (6.x) 쿼리를 기준으로 작성했으며 실제 GP6 클러스터에서는 테스트하지 않았습니다.
 
-- docker运行
+## 3. 빌드
 
-```
-docker run -d -p 9297:9297 -e GPDB_DATA_SOURCE_URL=postgres://gpadmin:password@10.17.20.11:5432/postgres?sslmode=disable inrgihc/greenplum-exporter:latest 
-```
-
-注：环境变量GPDB_DATA_SOURCE_URL指定了连接Greenplum数据库的连接串（请使用gpadmin账号连接postgres库），该连接串以postgres://为前缀，具体格式如下：
-```
-postgres://gpadmin:password@10.17.20.11:5432/postgres?sslmode=disable
-postgres://[数据库连接账号，必须为gpadmin]:[账号密码，即gpadmin的密码]@[数据库的IP地址]:[数据库端口号]/[数据库名称，必须为postgres]?[参数名]=[参数值]&[参数名]=[参数值]
-```
-
-然后访问监控指标的URL地址： *http://127.0.0.1:9297/metrics*
-
-更多启动参数：
-
-```
-usage: greenplum_exporter [<flags>]
-
-Flags:
-  -h, --help                   Show context-sensitive help (also try --help-long and --help-man).
-      --web.listen-address="0.0.0.0:9297"  
-                               web endpoint
-      --web.telemetry-path="/metrics"  
-                               Path under which to expose metrics.
-      --disableDefaultMetrics  do not report default metrics(go metrics and process metrics)
-      --version                Show application version.
-      --log.level="info"       Only log messages with the given severity or above. Valid levels: [debug, info, warn, error, fatal]
-      --log.format="logger:stderr"  
-                               Set the log target and format. Example: "logger:syslog?appname=bob&local=7" or "logger:stdout?json=true"
-
+```bash
+git clone https://github.com/edb-korea/whpg-exporter.git
+cd whpg-exporter
+make build          # bin/greenplum_exporter (정적 바이너리, CGO_ENABLED=0)
+make test           # go vet + 단위 테스트
+make package        # bin/dist/greenplum_exporter-<버전>.linux-amd64.tar.gz
 ```
 
-### 三、支持的监控指标
+Go 가 없으면 `sh docker-build.sh` 또는 `docker build -t whpg-exporter .` 를 사용합니다.
 
-| No. | 指标名称	| 类型 | 标签组 |	度量单位 |	指标描述	| 数据源获取方法 |
-|:----:|:----|:----|:----|:----|:----|:----|
-|  1 | greenplum_cluster_state	| Gauge| version; master(master主机名)；standby(standby主机名) | boolean	| gp 可达状态 ?：1→ 可用;0→ 不可用 | SELECT count(\*) from gp_dist_random('gp_id'); select version(); SELECT hostname from p_segment_configuration where content=-1 and role='p'; |
-|  2 | greenplum_cluster_uptime | Gauge | - | int | 启动持续的时间 | select extract(epoch from now() - pg_postmaster_start_time()); |
-|  3 | greenplum_cluster_sync | Gauge | - | int | Master同步Standby状态? 1→ 正常;0→ 异常 | SELECT count(*) from pg_stat_replication where state='streaming' |
-|  4 | greenplum_cluster_max_connections | Gauge | - | int | 最大连接个数 | show max_connections; show superuser_reserved_connections; |
-|  5 | greenplum_cluster_total_connections	| Gauge | - |	int |	当前连接个数	| select count(\*) total, count(\*) filter(where current_query='<IDLE>') idle, count(\*) filter(where current_query<>'<IDLE>') active, count(\*) filter(where current_query<>'<IDLE>' and not waiting) running, count(\*) filter(where current_query<>'<IDLE>' and waiting) waiting from pg_stat_activity where procpid <> pg_backend_pid(); |
-|  6 | greenplum_cluster_idle_connections | Gauge| - | int |	idle连接数 | 同上 |
-|  7 | greenplum_cluster_active_connections | Gauge | - | int | active query | 同上 |
-|  8 | greenplum_cluster_running_connections	| Gauge |	- | int |	query executing | 同上 |
-|  9 | greenplum_cluster_waiting_connections	| Gauge | - | int | query waiting execute | 同上 |
-| 10 | greenplum_node_segment_status | Gauge | hostname; address; dbid; content; preferred_role; port; replication_port | int	| segment的状态status: 1(U)→ up; 0(D)→ down | select * from gp_segment_configuration; |
-| 11 | greenplum_node_segment_role | Gauge | hostname; address; dbid; content; preferred_role; port; replication_port | int	| segment的role角色: 1(P)→ primary; 2(M)→ mirror | 同上 |
-| 12 | greenplum_node_segment_mode | Gauge | hostname; address; dbid; content; preferred_role; port; replication_port | int | segment的mode：1(S)→ Synced; 2(R)→ Resyncing; 3(C)→ Change Tracking; 4(N)→ Not Syncing | 同上|
-| 13 | greenplum_node_segment_disk_free_mb_size | Gauge | hostname | MB | segment主机磁盘空间剩余大小（MB) | SELECT dfhostname as segment_hostname,sum(dfspace)/count(dfspace)/(1024*1024) as segment_disk_free_gb from gp_toolkit.gp_disk_free GROUP BY dfhostname|
-| 14 | greenplum_cluster_total_connections_per_client | Gauge | client | int | 每个客户端的total连接数 |select usename, count(*) total, count(*) filter(where current_query='<IDLE>') idle, count(*) filter(where current_query<>'<IDLE>') active from pg_stat_activity group by 1; |
-| 15 | greenplum_cluster_idle_connections_per_client | Gauge | client |	int |	每个客户端的idle连接数 | 同上 |
-| 16 | greenplum_cluster_active_connections_per_client | Gauge | client |	int |	每个客户端的active连接数 | 同上 |
-| 17 | greenplum_cluster_total_online_user_count | Gauge	| - | int | 在线账号数 |	同上 |
-| 18 | greenplum_cluster_total_client_count  | Gauge | - |	int |	当前所有连接的客户端个数 | 同上 |
-| 19 | greenplum_cluster_total_connections_per_user | Gauge |	usename |	int |	每个账号的total连接数	| select client_addr, count(*) total, count(*) filter(where current_query='<IDLE>') idle, count(*) filter(where current_query<>'<IDLE>') active from pg_stat_activity group by 1; |
-| 20 | greenplum_cluster_idle_connections_per_user | Gauge | usename | int | 每个账号的idle连接数 | 同上 |
-| 21 | greenplum_cluster_active_connections_per_user | Gauge | usename | int | 每个账号的active连接数 | 同上 |
-| 22 | greenplum_cluster_config_last_load_time_seconds | Gauge	| - | int | 系统配置加载时间 |	SELECT pg_conf_load_time()  |
-| 23 | greenplum_node_database_name_mb_size | Gauge | dbname | MB | 每个数据库占用的存储空间大小 |  SELECT dfhostname as segment_hostname,sum(dfspace)/count(dfspace)/(1024*1024) as segment_disk_free_gb from gp_toolkit.gp_disk_free GROUP BY dfhostname |
-| 24 | greenplum_node_database_table_total_count | Gauge | dbname | - | 每个数据库内表的总数量 | SELECT count(*) as total from information_schema.tables where table_schema not in ('gp_toolkit','information_schema','pg_catalog');  |
-| 25 | greenplum_exporter_total_scraped | Counter	| -| int | - | - |
-| 26 | greenplum_exporter_total_error | Counter	| - | int	| - | - |
-| 27 | greenplum_exporter_scrape_duration_second | Gauge	| - | int | - |	- |
-| 28 | greenplum_server_users_name_list | Gauge	| - | int | 用户总数 |	SELECT usename from pg_catalog.pg_user; |
-| 29 | greenplum_server_users_total_count | Gauge	| - | int | 用户明细 |	同上 |
-| 30 | greenplum_server_locks_table_detail | Gauge	| pid;datname;usename;locktype;mode;application_name;state;lock_satus;query | int | 锁信息 |	 SELECT * from pg_locks |
-| 31 | greenplum_server_database_hit_cache_percent_rate | Gauge	| - | float | 缓存命中率 |	select sum(blks_hit)/(sum(blks_read)+sum(blks_hit))*100 from pg_stat_database; |
-| 32 | greenplum_server_database_transition_commit_percent_rate | Gauge	| - | float | 事务提交率 |	select sum(xact_commit)/(sum(xact_commit)+sum(xact_rollback))*100 from pg_stat_database; |
-| 32 | greenplum_server_database_table_bloat_list | Gauge	| - | int | 数据膨胀列表 |	select * from gp_toolkit.gp_bloat_diag; |
-| 33 | greenplum_server_database_table_skew_list | Gauge	| - | int | 数据倾斜列表 |	select * from  gp_toolkit.gp_skew_coefficients; |
+## 4. 실행
 
-### 四、Grafana图
+접속 정보는 환경 변수 `GPDB_DATA_SOURCE_URL` (또는 `WHPG_DATA_SOURCE_URL`) 로 지정합니다.
+URL 형식과 key=value 형식을 모두 지원합니다.
 
-- Dashboard
+```bash
+# URL 형식
+export GPDB_DATA_SOURCE_URL='postgres://gpadmin:<password>@<coordinator-host>:5432/postgres?sslmode=disable'
+# coordinator 호스트에서 unix socket 사용
+export GPDB_DATA_SOURCE_URL='host=/tmp port=5432 user=gpadmin dbname=postgres sslmode=disable'
 
-Grafana Dashboard ID: 13822
+./greenplum_exporter --web.listen-address=0.0.0.0:9297 --log.level=warn
+curl http://127.0.0.1:9297/metrics
+```
 
-Grafana Dashboard URL: https://grafana.com/grafana/dashboards/13822
+- 접속 계정은 **superuser (gpadmin 등)** 를 권장합니다. 일반 계정은 다른 세션의 쿼리 / `gp_toolkit` 일부 뷰 / `gp_dist_random` 조회가 제한되어
+  일부 scraper 가 실패할 수 있으며, 이때 `greenplum_exporter_scraper_success{scraper="..."} 0` 으로 확인할 수 있습니다.
+- coordinator HA(VIP) 구성이면 VIP 로 접속합니다. 연결이 끊어지면 다음 scrape 에서 다시 연결합니다.
+- `database_size`, `table_health`, `table_skew` 는 **각 DB 에 짧게 접속**하므로 DSN 의 계정이 모든 DB 에 접속할 수 있어야 합니다(`pg_hba.conf`).
+  제외할 DB 는 `--exclude-databases=db1,db2` 로 지정합니다.
 
-- 配置教程
+### systemd
 
-可参考文章：https://blog.csdn.net/inrgihc/article/details/108686638
+```bash
+sudo install -m 755 bin/greenplum_exporter /usr/local/bin/
+sudo install -d -m 750 -o gpadmin /etc/greenplum_exporter
+sudo install -m 600 -o gpadmin deploy/greenplum_exporter.env /etc/greenplum_exporter/   # 접속 정보 수정
+sudo install -m 644 deploy/greenplum_exporter.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now greenplum_exporter
+```
 
-### 五、问题反馈
+Prometheus 설정과 alert rule 예시는 [`examples/`](examples/) 에 있습니다.
 
-如果您看到或使用了本工具，或您觉得本工具对您有价值，请为此项目**点个赞**!!
+### 주요 옵션
+
+| 옵션 | 기본값 | 설명 |
+|---|---|---|
+| `--web.listen-address` | `0.0.0.0:9297` | listen 주소 |
+| `--web.telemetry-path` | `/metrics` | metric 경로 |
+| `--scrape.timeout` | `30s` | scraper 하나의 timeout |
+| `--[no-]collector.<name>` | 아래 표 | scraper on/off |
+| `--collector.query_activity.long-running-seconds` | `120` | long running query 기준 (WEM 과 같음) |
+| `--collector.table_health.limit` | `20` | DB 별로 보고할 최대 테이블 수 (`table_health`, `table_skew`) |
+| `--collector.table_health.min-dead-ratio` | `10` | 보고할 dead tuple 비율 (%) 하한 (WEM bloat 기준 10%) |
+| `--collector.table_skew.min-size-mb` | `1024` | `table_skew` 가 검사할 최소 테이블 크기 |
+| `--collector.locks.query-length` | `512` | lock 상세 metric 의 query label 길이 제한 (0 = 제한 없음) |
+| `--exclude-databases` | | DB 별 scraper 에서 제외할 DB (쉼표 구분) |
+| `--disableDefaultMetrics` | `true` | Go / process metric 비활성 (`--no-disableDefaultMetrics` 로 활성) |
+| `--log.level` / `--log.format` | `info` / `logfmt` | 로그 레벨 (`debug`,`info`,`warn`,`error`) / 형식 (`logfmt`,`json`) |
+
+## 5. Scraper 목록
+
+| Scraper | 기본 | 내용 | 출처 |
+|---|:---:|---|---|
+| `cluster_state` | on | 접속 가능 여부, 버전, coordinator / standby, uptime, standby 동기화 | 원본 |
+| `segment` | on | segment 상태 / 역할 / 모드, segment·coordinator 개수 집계, segment host 여유 디스크 | 원본 + WEM |
+| `database_size` | on | DB 크기, DB 별 테이블 수, cache hit / commit 비율 | 원본 + WEM |
+| `locks` | on | 세션별 lock 상세, mode 별 lock 수 | 원본 + 추가 |
+| `connections` | on | 전체 / idle / active / running / waiting 연결 수 | 원본 |
+| `max_connections` | on | 최대 연결 수 | 원본 |
+| `connections_detail` | on | 사용자별 / 클라이언트 주소별 연결 수 | 원본 |
+| `query_activity` | on | 상태별 세션 수, blocked / wait / long running 쿼리, DB·사용자별 최장 쿼리 | **WEM** |
+| `resource_group` | on | 리소스 그룹 설정, 실행 / 대기 쿼리, 호스트별 CPU / 메모리 사용량 (`gp_resource_manager` 가 group 일 때) | **WEM** |
+| `resource_queue` | on | 리소스 큐 한도 / 사용량 / 대기 (`gp_resource_manager=queue` 일 때) | **WEM** |
+| `spill` | on | DB 별 / segment 별 spill(workfile) 파일 수 / 크기 | **WEM** |
+| `replication` | on | primary→mirror, coordinator→standby WAL 복제 상태와 지연 | **WEM** (`gp_stat_replication`) |
+| `database_stats` | on | DB 별 `pg_stat_database` 카운터, 전체 트랜잭션 수, XID age | WEM + 추가 |
+| `data_skew` | on | WEM 의 data skew CV | **WEM** |
+| `users` | off | DB 사용자 목록 / 수 | 원본 |
+| `bgwriter` | off | `pg_stat_bgwriter` (coordinator) | 원본 |
+| `table_health` | off | DB 별 dead tuple 상위 테이블, 통계 없는 테이블 수 (각 DB 접속) | **WEM** |
+| `table_skew` | off | segment 별 크기 기준 skew 테이블 (각 DB 접속, 무거움) | 원본 (7.x 수정) |
+| `system`, `gpperfmon_queries`, `dynamic_memory`, `diskspace` | off | gpperfmon 기반 (GP5/6 전용, gpperfmon DB 에 접속해야 함) | 원본 |
+
+## 6. 메트릭
+
+메트릭 이름은 원본 Grafana 대시보드와의 호환을 위해 `greenplum_` prefix 를 그대로 사용합니다.
+
+### 6-1. 원본 메트릭 (WHPG 7 대응 / 버그 수정)
+
+| 메트릭 | 타입 | 레이블 | 설명 |
+|---|---|---|---|
+| `greenplum_up` | gauge | | coordinator 접속 가능(1) / 불가(0) |
+| `greenplum_cluster_state` | gauge | version, master, standby | 모든 segment 응답(1) |
+| `greenplum_cluster_uptime` | gauge | | coordinator 기동 후 경과 시간(초) |
+| `greenplum_cluster_sync` | gauge | | coordinator 의 streaming 복제 연결 수 (1 = standby 동기화 중) |
+| `greenplum_cluster_config_last_load_time_seconds` | gauge | | 마지막 설정 reload 시각 |
+| `greenplum_cluster_max_connections` | gauge | | `max_connections - superuser_reserved_connections` |
+| `greenplum_cluster_total_connections` / `idle_` / `active_` / `running_` / `waiting_connections` | gauge | | 연결 수 |
+| `greenplum_cluster_{total,idle,active}_connections_per_user` | gauge | usename | 사용자별 연결 수 |
+| `greenplum_cluster_{total,idle,active}_connections_per_client` | gauge | client | 클라이언트 주소별 연결 수 (unix socket = `local`) |
+| `greenplum_cluster_total_online_user_count` / `total_client_count` | gauge | | 접속 중인 사용자 / 클라이언트 주소 수 |
+| `greenplum_node_segment_status` | gauge | hostname, address, dbid, content, preferred_role, port, data_dir | 1 = up, 0 = down |
+| `greenplum_node_segment_role` | gauge | (위와 같음) | 1 = primary, 2 = mirror |
+| `greenplum_node_segment_mode` | gauge | (위와 같음) | 1 = synced, 2 = resyncing, 3 = change tracking, 4 = not synced |
+| `greenplum_node_segment_disk_free_gb_size` | gauge | hostname | segment host 의 여유 디스크(GB, `gp_toolkit.gp_disk_free`) |
+| `greenplum_node_database_name_mb_size` | gauge | dbname | DB 크기(MB) |
+| `greenplum_node_database_table_total_count` | gauge | dbname | DB 의 테이블 / 뷰 수 |
+| `greenplum_server_database_hit_cache_percent_rate` | gauge | | buffer cache hit 비율(%) |
+| `greenplum_server_database_transition_commit_percent_rate` | gauge | | commit 비율(%) |
+| `greenplum_server_locks_table_detail` | gauge | pid, datname, usename, locktype, mode, application_name, state, lock_satus, query | 세션별 lock (값 = 트랜잭션 / 쿼리 시작 시각) |
+| `greenplum_server_users_name_list` / `users_total_count` | gauge | username | DB 사용자 |
+| `greenplum_server_bgwriter_*` | counter | | `pg_stat_bgwriter` |
+| `greenplum_server_database_table_bloat_list` | gauge | dbname, schema, table, relpages, exppages | (GP6) `gp_bloat_diag` 1 = moderate, 2 = significant |
+| `greenplum_server_database_table_skew_list` | gauge | dbname, schema, table, size | max / avg segment 크기 비율 (1.5 초과) |
+| `greenplum_exporter_total_scraped` / `total_error` / `scrape_duration_second` | | | exporter 자체 |
+
+### 6-2. 추가 메트릭
+
+`WEM` 열은 WEM(otelcol `sqlquery`)의 대응 메트릭입니다.
+
+| 메트릭 | 타입 | 레이블 | 설명 | WEM |
+|---|---|---|---|---|
+| `greenplum_cluster_version_info` | gauge | edition, version, major, server_version | 클러스터 버전 정보 (항상 1) | `whpg.cluster.connected{version}` |
+| `greenplum_cluster_segment_count` | gauge | role(primary/mirror), status(up/down) | segment 수 | `whpg.segment.total_*_count`, `*_down_count`, `*_up_count` |
+| `greenplum_cluster_segment_not_in_sync_count` | gauge | role | 동기화되지 않은 segment 수 | `whpg.segment.*_not_in_sync_count` |
+| `greenplum_cluster_segment_promoted_mirror_count` | gauge | | primary 로 승격된 mirror 수 (preferred role 아님) | `whpg.segment.promoted_mirror_count` |
+| `greenplum_cluster_coordinator_count` | gauge | role(primary/standby), status | coordinator / standby 수 | `whpg.coordinator.*_up_count`, `*_down_count` |
+| `greenplum_cluster_standby_not_in_sync_count` | gauge | | 동기화되지 않은 standby 수 | `whpg.coordinator.standby_not_in_sync_count` |
+| `greenplum_cluster_coordinator_failed_over` | gauge | | standby 호스트에서 coordinator 가 실행 중이면 1 | `whpg.coordinator.failed_over_count` |
+| `greenplum_node_database_size_bytes` | gauge | dbname | DB 크기(byte) | `whpg.db.size` |
+| `greenplum_cluster_sessions` | gauge | state(active, idle, idle_in_transaction, idle_in_transaction_aborted, fastpath_function_call, disabled) | 상태별 세션 수 | `whpg.queries.active` / `idle` / `idle_in_transaction*` |
+| `greenplum_cluster_queries_blocked` | gauge | | lock 대기 중인 active 쿼리 수 | `whpg.queries.blocked` |
+| `greenplum_cluster_queries_in_wait` | gauge | | wait event 가 있는 active 쿼리 수 | `whpg.queries.in_wait` |
+| `greenplum_cluster_queries_long_running` | gauge | threshold_seconds | 기준 시간(기본 120초) 이상 실행 중인 쿼리 수 | `whpg.queries.long_running_120s` |
+| `greenplum_cluster_queries_waiting` | gauge | wait_event_type | wait_event_type 별 대기 쿼리 수 (GP6 는 waiting_reason) | |
+| `greenplum_cluster_idle_in_transaction_max_seconds` | gauge | | 가장 오래된 idle in transaction 의 트랜잭션 경과 시간 | |
+| `greenplum_query_max_duration_seconds` | gauge | datname, usename | DB·사용자별 최장 실행 쿼리 시간 | `whpg.query.max_duration_seconds` |
+| `greenplum_resgroup_concurrency` | gauge | groupname | 설정 동시성 | `whpg.resgroup.concurrency` |
+| `greenplum_resgroup_cpu_max_percent` | gauge | groupname | CPU 한도 (GP6 `cpu_rate_limit`) | `whpg.resgroup.cpu_max_percent` |
+| `greenplum_resgroup_memory_quota_mb` | gauge | groupname | 메모리 quota (7.x, -1 = 미설정) | |
+| `greenplum_resgroup_running_queries` / `queued_queries` | gauge | groupname | 실행 / 대기 중 쿼리 수 | `whpg.resgroup.running_queries` / `queued_queries` |
+| `greenplum_resgroup_queued_total` / `executed_total` | counter | groupname | 누적 대기 / 실행 쿼리 수 | `whpg.resgroup.total_queued` / `total_executed` |
+| `greenplum_resgroup_queue_seconds_total` | counter | groupname | 누적 대기 시간 | `whpg.resgroup.queue_time_seconds` |
+| `greenplum_resgroup_host_cpu_usage_percent` | gauge | hostname, groupname | 호스트별 CPU 사용률 | `whpg.resgroup.host_cpu_usage` |
+| `greenplum_resgroup_host_memory_usage_mb` | gauge | hostname, groupname | 호스트별 메모리 사용량(MB) | `whpg.resgroup.host_memory_usage` |
+| `greenplum_resqueue_{active_statements_limit, active_statements, cost_limit, cost_value, memory_limit_bytes, memory_used_bytes, waiters, holders}` | gauge | queue | 리소스 큐 (`gp_toolkit.gp_resqueue_status`) | WEM 화면 |
+| `greenplum_spill_files` / `greenplum_spill_bytes` | gauge | dbname | DB 별 사용 중인 spill 파일 수 / 크기 | `whpg.spill.files_total` / `bytes_total` |
+| `greenplum_spill_segment_files` / `greenplum_spill_segment_bytes` | gauge | content, hostname | primary segment 별 spill 파일 수 / 크기 | `whpg.spill.files_by_segment` / `bytes_by_segment` |
+| `greenplum_replication_state` | gauge | content, primary_host, mirror_host, state, sync_state, sync_error | WAL sender 상태 (content -1 = coordinator→standby, 항상 1) | WEM 화면 |
+| `greenplum_replication_streaming` | gauge | content, primary_host, mirror_host | streaming + sync + 오류 없음이면 1 | |
+| `greenplum_replication_replay_lag_bytes` / `flush_lag_bytes` | gauge | content, primary_host, mirror_host | 전송했으나 replay / flush 되지 않은 WAL 크기 | |
+| `greenplum_replication_{write,flush,replay}_lag_seconds` | gauge | content, primary_host, mirror_host | 복제 지연 시간 (7.x) | |
+| `greenplum_cluster_transactions_total` | counter | | 모든 DB 의 commit + rollback 수 | `whpg.transactions.total_executed` |
+| `greenplum_database_numbackends` | gauge | dbname | DB 별 접속 수 | |
+| `greenplum_database_{xact_commit, xact_rollback, blks_read, blks_hit, tup_returned, tup_fetched, tup_inserted, tup_updated, tup_deleted, conflicts, temp_files, temp_bytes, deadlocks}_total` | counter | dbname | `pg_stat_database` (coordinator) | |
+| `greenplum_database_xid_age` | gauge | dbname | `age(datfrozenxid)` (coordinator 와 모든 segment 중 최대) — wraparound 감시 | |
+| `greenplum_cluster_data_skew_cv` | gauge | | segment 별 `pg_class` 행 수의 변동계수 (접속한 DB 기준, WEM 과 같은 계산) | `whpg.data_skew.cv` |
+| `greenplum_table_dead_tuple_ratio_percent` / `dead_tuples` / `live_tuples` | gauge | dbname, schema, table | dead tuple 비율 상위 테이블 (7.x, `table_health`) | WEM bloat 화면 |
+| `greenplum_database_user_tables` / `tables_without_statistics` / `dead_tuples` | gauge | dbname | 사용자 테이블 수 / ANALYZE 된 적 없는 테이블 수 / dead tuple 합계 (7.x, `table_health`) | WEM last analyze 화면 |
+| `greenplum_table_skewed_table_size_bytes` | gauge | dbname, schema, table | skew 테이블의 전체 크기 (`table_skew`) | |
+| `greenplum_server_locks_count` | gauge | mode, granted | mode 별 lock 수 | |
+| `greenplum_exporter_scraper_success` / `scraper_duration_seconds` | gauge | scraper | scraper 별 성공 여부 / 소요 시간 | |
+
+### 6-3. 포함하지 않은 WEM 메트릭
+
+| WEM 항목 | 이유 / 대안 |
+|---|---|
+| 호스트 CPU / 메모리 / 디스크 / 네트워크 / 프로세스 (otelcol `host_metrics`) | SQL 로 얻을 수 없는 OS 메트릭입니다. 각 호스트에 [node_exporter](https://github.com/prometheus/node_exporter) 를 함께 사용하세요. 리소스 그룹 단위 CPU / 메모리는 `greenplum_resgroup_host_*` 로 제공합니다. |
+| DB 로그 (`file_log`, `gpdb-*.csv`) | 메트릭이 아니라 로그입니다 (Loki / OpenTelemetry 등 사용). |
+| `whpg.queries.per_user` | 원본의 `greenplum_cluster_total_connections_per_user` 와 같습니다. |
+| Live query plan, canary check, 백업 / DR / PXF / FlowServer 상태 | WEM 에이전트 / 별도 기능에 의존하며 SQL 메트릭이 아닙니다. |
+
+## 7. Grafana
+
+원본 대시보드([Grafana ID 13822](https://grafana.com/grafana/dashboards/13822), `grafana/greenplum_dashboard.json`)의 메트릭 이름은 그대로 유지했으므로
+원본 메트릭 패널은 그대로 사용할 수 있습니다. 추가 메트릭은 위 표를 참고해 패널을 추가하세요.
+
+예시 PromQL:
+
+```promql
+# segment down 수
+sum(greenplum_cluster_segment_count{status="down"})
+# 복제 지연이 가장 큰 segment
+topk(5, greenplum_replication_replay_lag_bytes)
+# 리소스 그룹별 초당 실행 쿼리 수
+rate(greenplum_resgroup_executed_total[5m])
+# DB 별 초당 트랜잭션
+sum by (dbname) (rate(greenplum_database_xact_commit_total[5m]) + rate(greenplum_database_xact_rollback_total[5m]))
+```
+
+## 8. 주의 사항
+
+- `greenplum_server_locks_table_detail` 와 `*_per_client` 는 세션 / 클라이언트마다 series 가 생겨 cardinality 가 커질 수 있습니다.
+  필요 없으면 `--no-collector.locks`, `--no-collector.connections_detail` 로 끕니다.
+- `table_health`, `table_skew` 는 모든 DB 에 접속하고 카탈로그를 스캔합니다. DB / 테이블이 많으면 scrape interval 을 늘리거나
+  별도 job (예: 5분 간격) 으로 분리하세요.
+- `pg_stat_database`, `pg_stat_bgwriter`, lock 관련 메트릭은 coordinator 기준 값입니다.
+- `greenplum_cluster_data_skew_cv` 는 WEM 과 같은 계산(segment 별 `pg_class` 수)으로, 테이블 데이터 skew 가 아니라 segment 간 객체 수 불일치를 나타냅니다.
+  테이블 데이터 skew 는 `table_skew` scraper 를 사용하세요.

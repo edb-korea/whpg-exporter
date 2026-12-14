@@ -1,32 +1,31 @@
 package collector
 
 import (
+	"context"
 	"database/sql"
+
 	"github.com/prometheus/client_golang/prometheus"
-	logger "github.com/prometheus/common/log"
 )
 
 /**
- *  用户信息抓取器
+ * Database users scraper.
  */
 
 const (
-	usersSql = `SELECT usename from pg_catalog.pg_user;`
+	usersSql = `SELECT usename FROM pg_catalog.pg_user`
 )
 
 var (
 	usersCountDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, subSystemServer, "users_total_count"),
-		"Total user account number for current greenplum database",
-		nil,
-		nil,
+		"Total number of database user accounts",
+		nil, nil,
 	)
 
 	usersNameDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, subSystemServer, "users_name_list"),
-		"Each user account name for current greenplum database",
-		[]string{"username"},
-		nil,
+		"Each database user account (always 1)",
+		[]string{"username"}, nil,
 	)
 )
 
@@ -36,38 +35,22 @@ func NewUsersScraper() Scraper {
 
 type usersScraper struct{}
 
-func (usersScraper) Name() string {
-	return "users_scraper"
-}
+func (usersScraper) Name() string { return "users" }
 
-func (usersScraper) Scrape(db *sql.DB, ch chan<- prometheus.Metric, ver int) error {
-	rows, err := db.Query(usersSql)
-	logger.Infof("Query Database: %s", usersSql)
+func (usersScraper) Help() string { return "database user accounts" }
 
-	if err != nil {
-		return err
-	}
-
-	defer rows.Close()
-
-	errs := make([]error, 0)
-
-	count := 1
-	for rows.Next() {
+func (usersScraper) Scrape(ctx context.Context, db *sql.DB, ch chan<- prometheus.Metric, ver int) error {
+	count := 0
+	err := queryEach(ctx, db, usersSql, func(rows *sql.Rows) error {
 		var username string
-
-		err := rows.Scan(&username)
-
-		if err != nil {
-			errs = append(errs, err)
-			continue
+		if err := rows.Scan(&username); err != nil {
+			return err
 		}
-
 		count++
 		ch <- prometheus.MustNewConstMetric(usersNameDesc, prometheus.GaugeValue, 1, username)
-	}
+		return nil
+	})
 
 	ch <- prometheus.MustNewConstMetric(usersCountDesc, prometheus.GaugeValue, float64(count))
-
-	return combineErr(errs...)
+	return err
 }

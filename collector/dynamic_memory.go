@@ -1,9 +1,10 @@
 package collector
 
 import (
+	"context"
 	"database/sql"
+
 	"github.com/prometheus/client_golang/prometheus"
-	logger "github.com/prometheus/common/log"
 )
 
 /**
@@ -11,7 +12,7 @@ import (
  */
 
 const (
-	//?????????????????????????????????????
+	// requires a connection to the gpperfmon database
 	dynamicMemorySql = `select hostname, dynamic_memory_used_mb, dynamic_memory_available_mb from  memory_info order by 1 DESC limit 1;`
 )
 
@@ -35,13 +36,21 @@ func NewDynamicMemoryScraper() Scraper {
 
 type dynamicMemoryScraper struct{}
 
-func (dynamicMemoryScraper) Name() string {
-	return "dynamic_mem_scraper"
+func (dynamicMemoryScraper) Name() string { return "dynamic_memory" }
+
+func (dynamicMemoryScraper) Help() string {
+	return "gpperfmon memory_info: dynamic memory per host (GP5/6 only)"
 }
 
-func (dynamicMemoryScraper) Scrape(db *sql.DB, ch chan<- prometheus.Metric, ver int) error {
-	rows, err := db.Query(dynamicMemorySql)
-	logger.Infof("Query Database: %s",dynamicMemorySql)
+func (dynamicMemoryScraper) Scrape(ctx context.Context, db *sql.DB, ch chan<- prometheus.Metric, ver int) error {
+	// gpperfmon was removed in Greenplum 7 / WarehousePG 7.
+	if ver >= 7 {
+		logger.Debug("gpperfmon is not available on 7.x, skip", "scraper", "dynamic_memory")
+		return nil
+	}
+
+	logger.Debug("query database", "sql", dynamicMemorySql)
+	rows, err := db.QueryContext(ctx, dynamicMemorySql)
 
 	if err != nil {
 		return err

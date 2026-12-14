@@ -8,6 +8,13 @@ const (
 	subsystemExporter = "exporter"
 	subSystemCluster  = "cluster"
 	subSystemNode     = "node"
+	subSystemDatabase = "database"
+	subSystemResGroup = "resgroup"
+	subSystemResQueue = "resqueue"
+	subSystemSpill    = "spill"
+	subSystemRepl     = "replication"
+	subSystemQuery    = "query"
+	subSystemTable    = "table"
 )
 
 // 定义指标类型结构体

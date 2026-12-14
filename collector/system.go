@@ -1,9 +1,10 @@
 package collector
 
 import (
+	"context"
 	"database/sql"
+
 	"github.com/prometheus/client_golang/prometheus"
-	logger "github.com/prometheus/common/log"
 )
 
 /**
@@ -11,7 +12,7 @@ import (
  */
 
 const (
-	//?????????????????????????????????????
+	// requires a connection to the gpperfmon database
 	systemMetricsSql = `select * from system_now;`
 )
 
@@ -155,13 +156,21 @@ func NewSystemScraper() Scraper {
 
 type systemScraper struct{}
 
-func (systemScraper) Name() string {
-	return "systemScraper"
+func (systemScraper) Name() string { return "system" }
+
+func (systemScraper) Help() string {
+	return "gpperfmon system_now: host CPU/memory/disk/network (GP5/6 only)"
 }
 
-func (systemScraper) Scrape(db *sql.DB, ch chan<- prometheus.Metric, ver int) error {
-	rows, err := db.Query(systemMetricsSql)
-	logger.Infof("Query Database: %s",systemMetricsSql)
+func (systemScraper) Scrape(ctx context.Context, db *sql.DB, ch chan<- prometheus.Metric, ver int) error {
+	// gpperfmon was removed in Greenplum 7 / WarehousePG 7.
+	if ver >= 7 {
+		logger.Debug("gpperfmon is not available on 7.x, skip", "scraper", "system")
+		return nil
+	}
+
+	logger.Debug("query database", "sql", systemMetricsSql)
+	rows, err := db.QueryContext(ctx, systemMetricsSql)
 
 	if err != nil {
 		return err

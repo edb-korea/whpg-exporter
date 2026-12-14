@@ -1,10 +1,10 @@
 package collector
 
 import (
+	"context"
 	"database/sql"
-	"errors"
+
 	"github.com/prometheus/client_golang/prometheus"
-	logger "github.com/prometheus/common/log"
 )
 
 /**
@@ -12,7 +12,7 @@ import (
  */
 
 const (
-	//?????????????????????????????????????
+	// requires a connection to the gpperfmon database
 	queriesSql = `select * from database_now;`
 )
 
@@ -42,13 +42,21 @@ func NewQueryScraper() Scraper {
 
 type queriesScraper struct{}
 
-func (queriesScraper) Name() string {
-	return "queriesScraper"
+func (queriesScraper) Name() string { return "gpperfmon_queries" }
+
+func (queriesScraper) Help() string {
+	return "gpperfmon database_now: total/running/queued queries (GP5/6 only)"
 }
 
-func (queriesScraper) Scrape(db *sql.DB, ch chan<- prometheus.Metric, ver int) error {
-	rows, err := db.Query(queriesSql)
-	logger.Infof("Query Database: %s",queriesSql)
+func (queriesScraper) Scrape(ctx context.Context, db *sql.DB, ch chan<- prometheus.Metric, ver int) error {
+	// gpperfmon was removed in Greenplum 7 / WarehousePG 7.
+	if ver >= 7 {
+		logger.Debug("gpperfmon is not available on 7.x, skip", "scraper", "gpperfmon_queries")
+		return nil
+	}
+
+	logger.Debug("query database", "sql", queriesSql)
+	rows, err := db.QueryContext(ctx, queriesSql)
 
 	if err != nil {
 		return err
@@ -72,5 +80,5 @@ func (queriesScraper) Scrape(db *sql.DB, ch chan<- prometheus.Metric, ver int) e
 		return nil
 	}
 
-	return errors.New("queries info not found")
+	return sql.ErrNoRows
 }

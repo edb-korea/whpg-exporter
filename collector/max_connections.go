@@ -1,26 +1,27 @@
 package collector
 
 import (
+	"context"
 	"database/sql"
-	"errors"
-	"fmt"
+	"strconv"
+
 	"github.com/prometheus/client_golang/prometheus"
-	logger "github.com/prometheus/common/log"
 )
 
 /**
- *  最大连接抓取器
+ * Max connections scraper: max_connections - superuser_reserved_connections
+ * of the coordinator.
  */
 
 const (
-	maxConnectionsSql = `show max_connections`
-	suReservedSql     = `show superuser_reserved_connections`
+	maxConnectionsSql = `SHOW max_connections`
+	suReservedSql     = `SHOW superuser_reserved_connections`
 )
 
 var (
 	maxConnDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, subSystemCluster, "max_connections"),
-		"Max connection of greenPlum cluster",
+		"Max connections available to normal users (max_connections - superuser_reserved_connections)",
 		nil, nil,
 	)
 )
@@ -31,45 +32,29 @@ func NewMaxConnScraper() Scraper {
 
 type maxConnScraper struct{}
 
-func (maxConnScraper) Name() string {
-	return "max_connection_scraper"
-}
+func (maxConnScraper) Name() string { return "max_connections" }
 
-func (maxConnScraper) Scrape(db *sql.DB, ch chan<- prometheus.Metric, ver int) error {
-	maxConn, err := showConnections(db, maxConnectionsSql)
+func (maxConnScraper) Help() string { return "max connections of the coordinator" }
 
+func (maxConnScraper) Scrape(ctx context.Context, db *sql.DB, ch chan<- prometheus.Metric, ver int) error {
+	maxConn, err := showSetting(ctx, db, maxConnectionsSql)
 	if err != nil {
 		return err
 	}
 
-	reserved, err := showConnections(db, suReservedSql)
-
+	reserved, err := showSetting(ctx, db, suReservedSql)
 	if err != nil {
-		logger.Warn(err.Error())
+		logger.Warn("unable to read superuser_reserved_connections", "err", err)
 	}
 
-	//这里的最大连接数应为max_connections减去superuser_reserved_connections
 	ch <- prometheus.MustNewConstMetric(maxConnDesc, prometheus.GaugeValue, maxConn-reserved)
-
 	return nil
 }
 
-func showConnections(db *sql.DB, sql string) (conn float64, err error) {
-	rows, err := db.Query(sql)
-	logger.Infof("Query Database: %s", sql)
-
-	if err != nil {
-		return
+func showSetting(ctx context.Context, db *sql.DB, query string) (float64, error) {
+	var s string
+	if err := queryOne(ctx, db, query, &s); err != nil {
+		return 0, err
 	}
-
-	defer rows.Close()
-
-	for rows.Next() {
-		err = rows.Scan(&conn)
-
-		return
-	}
-
-	err = errors.New(fmt.Sprintf("%s not found", sql))
-	return
+	return strconv.ParseFloat(s, 64)
 }

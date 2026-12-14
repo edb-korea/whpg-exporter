@@ -1,19 +1,23 @@
 package collector
 
 import (
+	"context"
 	"database/sql"
+
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-// 抓取器Scraper接口定义
-// 实现包括：
-//  clusterStateScraper、connectionsScraper、connectionsDetailScraper、diskScraper、
-//  dynamicMemoryScraper、maxConnScraper、queriesScraper、segmentScraper、systemScraper
+// Scraper is a unit of metric collection. Each scraper runs one or more SQL
+// statements against the coordinator and sends the results to ch.
 type Scraper interface {
-
-	// Scraper的名称. 需要唯一.
+	// Name is the unique short name of the scraper. It is also used for the
+	// --collector.<name> command line flag.
 	Name() string
 
-	// 从数据库连接中获取数据信息，并发送到数据类型为prometheus metric的通道里.
-	Scrape(db *sql.DB, ch chan<- prometheus.Metric, ver int) error
+	// Help is a one line description used for the command line flag.
+	Help() string
+
+	// Scrape collects metrics. ver is the major version of the database
+	// (5, 6, 7, ...). ctx carries the per-scraper timeout.
+	Scrape(ctx context.Context, db *sql.DB, ch chan<- prometheus.Metric, ver int) error
 }

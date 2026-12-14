@@ -1,0 +1,16 @@
+[Unit]
+Description=Prometheus exporter for WarehousePG / Greenplum
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=gpadmin
+EnvironmentFile=/etc/greenplum_exporter/greenplum_exporter.env
+ExecStart=/usr/local/bin/greenplum_exporter $EXPORTER_OPTS
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

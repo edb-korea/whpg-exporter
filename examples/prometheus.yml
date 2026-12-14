@@ -1,0 +1,8 @@
+scrape_configs:
+  - job_name: whpg
+    scrape_interval: 30s
+    scrape_timeout: 25s
+    static_configs:
+      - targets: ['coordinator.example.com:9297']
+        labels:
+          cluster: whpg-prod

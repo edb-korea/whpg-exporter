@@ -1,85 +1,104 @@
 package collector
 
 import (
+	"context"
 	"database/sql"
 
 	"github.com/prometheus/client_golang/prometheus"
-	logger "github.com/prometheus/common/log"
 )
 
 /**
- *  连接详情抓取器
+ * Connections per database user and per client address.
  */
 
 const (
-	connectionsByUserSql_V6 = `select usename, 
-                                      count(*) total, 
-                                      count(*) filter(where state<>'active') idle, 
-                                      count(*) filter(where state='active') active 
-							   from pg_stat_activity group by 1;`
-	connectionsByUserSql_V5 = `select usename, 
-                                      count(*) total, 
-                                      count(*) filter(where current_query='<IDLE>') idle, 
-                                      count(*) filter(where current_query<>'<IDLE>') active 
-                               from pg_stat_activity group by 1;`
-	connectionsByClientAddressSql_V6 = `select client_addr,
-                                        count(*) total,
-                                        count(*) filter(where state<>'active') idle,
-                                        count(*) filter(where state='active') active
-								from pg_stat_activity where pid <> pg_backend_pid() group by 1;`
-	connectionsByClientAddressSql_V5 = `select client_addr,
-                                               count(*) total,
-                                               count(*) filter(where current_query='<IDLE>') idle,
-                                               count(*) filter(where current_query<>'<IDLE>') active
-                                from pg_stat_activity where procpid <> pg_backend_pid() group by 1;`
+	connectionsByUserSql_V7 = `SELECT COALESCE(usename, ''),
+		  count(*) total,
+		  count(*) FILTER (WHERE state <> 'active') idle,
+		  count(*) FILTER (WHERE state = 'active') active
+		FROM pg_stat_activity
+		WHERE pid <> pg_backend_pid() AND backend_type = 'client backend'
+		GROUP BY 1`
+	connectionsByUserSql_V6 = `SELECT COALESCE(usename, ''),
+		  count(*) total,
+		  count(*) FILTER (WHERE state <> 'active') idle,
+		  count(*) FILTER (WHERE state = 'active') active
+		FROM pg_stat_activity WHERE pid <> pg_backend_pid()
+		GROUP BY 1`
+	connectionsByUserSql_V5 = `SELECT COALESCE(usename, ''),
+		  count(*) total,
+		  sum(CASE WHEN current_query = '<IDLE>' THEN 1 ELSE 0 END) idle,
+		  sum(CASE WHEN current_query <> '<IDLE>' THEN 1 ELSE 0 END) active
+		FROM pg_stat_activity WHERE procpid <> pg_backend_pid()
+		GROUP BY 1`
+
+	connectionsByClientAddressSql_V7 = `SELECT COALESCE(host(client_addr), 'local'),
+		  count(*) total,
+		  count(*) FILTER (WHERE state <> 'active') idle,
+		  count(*) FILTER (WHERE state = 'active') active
+		FROM pg_stat_activity
+		WHERE pid <> pg_backend_pid() AND backend_type = 'client backend'
+		GROUP BY 1`
+	connectionsByClientAddressSql_V6 = `SELECT COALESCE(host(client_addr), 'local'),
+		  count(*) total,
+		  count(*) FILTER (WHERE state <> 'active') idle,
+		  count(*) FILTER (WHERE state = 'active') active
+		FROM pg_stat_activity WHERE pid <> pg_backend_pid()
+		GROUP BY 1`
+	connectionsByClientAddressSql_V5 = `SELECT COALESCE(host(client_addr), 'local'),
+		  count(*) total,
+		  sum(CASE WHEN current_query = '<IDLE>' THEN 1 ELSE 0 END) idle,
+		  sum(CASE WHEN current_query <> '<IDLE>' THEN 1 ELSE 0 END) active
+		FROM pg_stat_activity WHERE procpid <> pg_backend_pid()
+		GROUP BY 1`
 )
 
 var (
 	totalPerUserDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, subSystemCluster, "total_connections_per_user"),
-		"Total connections of specified database user",
+		"Total connections of the database user",
 		[]string{"usename"}, nil,
 	)
 
 	activePerUserDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, subSystemCluster, "active_connections_per_user"),
-		"Active connections of specified database user",
+		"Active connections of the database user",
 		[]string{"usename"}, nil,
 	)
 
 	idlePerUserDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, subSystemCluster, "idle_connections_per_user"),
-		"Idle connections of specified database user",
+		"Idle connections of the database user",
 		[]string{"usename"}, nil,
 	)
 
 	totalPerClientDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, subSystemCluster, "total_connections_per_client"),
-		"Total connections of specified database user",
+		"Total connections from the client address",
 		[]string{"client"}, nil,
 	)
 
 	activePerClientDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, subSystemCluster, "active_connections_per_client"),
-		"Active connections of specified database user",
+		"Active connections from the client address",
 		[]string{"client"}, nil,
 	)
 
 	idlePerClientDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, subSystemCluster, "idle_connections_per_client"),
-		"Idle connections of specified database user",
+		"Idle connections from the client address",
 		[]string{"client"}, nil,
 	)
 
 	totalCountClientDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, subSystemCluster, "total_client_count"),
-		"The total client count of greenplum database",
+		"Number of distinct client addresses connected",
 		nil, nil,
 	)
 
 	totalCountOnlineUsersDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, subSystemCluster, "total_online_user_count"),
-		"The total online user count of greenplum database",
+		"Number of distinct database users connected",
 		nil, nil,
 	)
 )
@@ -90,94 +109,47 @@ func NewConnDetailScraper() Scraper {
 
 type connectionsDetailScraper struct{}
 
-func (connectionsDetailScraper) Name() string {
-	return "connections_detail_scraper"
-}
+func (connectionsDetailScraper) Name() string { return "connections_detail" }
 
-func (connectionsDetailScraper) Scrape(db *sql.DB, ch chan<- prometheus.Metric, ver int) error {
-	errU := scrapeLoadByUser(db, ch, ver)
-	errC := scrapeLoadByClient(db, ch, ver)
+func (connectionsDetailScraper) Help() string { return "connections per user and per client address" }
 
-	return combineErr(errC, errU)
-}
-
-func scrapeLoadByUser(db *sql.DB, ch chan<- prometheus.Metric, ver int) error {
-	querySql := connectionsByUserSql_V6
-	if ver < 6 {
-		querySql = connectionsByUserSql_V5
+func (connectionsDetailScraper) Scrape(ctx context.Context, db *sql.DB, ch chan<- prometheus.Metric, ver int) error {
+	userSql, clientSql := connectionsByUserSql_V7, connectionsByClientAddressSql_V7
+	switch {
+	case ver < 6:
+		userSql, clientSql = connectionsByUserSql_V5, connectionsByClientAddressSql_V5
+	case ver < 7:
+		userSql, clientSql = connectionsByUserSql_V6, connectionsByClientAddressSql_V6
 	}
 
-	rows, err := db.Query(querySql)
+	errU := scrapeConnectionGroups(ctx, db, ch, userSql, totalPerUserDesc, idlePerUserDesc, activePerUserDesc, totalCountOnlineUsersDesc)
+	errC := scrapeConnectionGroups(ctx, db, ch, clientSql, totalPerClientDesc, idlePerClientDesc, activePerClientDesc, totalCountClientDesc)
 
-	logger.Infof("Query Database: %s", querySql)
+	return combineErr(errU, errC)
+}
 
+func scrapeConnectionGroups(ctx context.Context, db *sql.DB, ch chan<- prometheus.Metric, query string,
+	totalDesc, idleDesc, activeDesc, countDesc *prometheus.Desc) error {
+
+	groups := 0
+	err := queryEach(ctx, db, query, func(rows *sql.Rows) error {
+		var key string
+		var total, idle, active float64
+
+		if err := rows.Scan(&key, &total, &idle, &active); err != nil {
+			return err
+		}
+
+		ch <- prometheus.MustNewConstMetric(totalDesc, prometheus.GaugeValue, total, key)
+		ch <- prometheus.MustNewConstMetric(idleDesc, prometheus.GaugeValue, idle, key)
+		ch <- prometheus.MustNewConstMetric(activeDesc, prometheus.GaugeValue, active, key)
+		groups++
+		return nil
+	})
 	if err != nil {
 		return err
 	}
 
-	defer rows.Close()
-
-	errs := make([]error, 0)
-
-	var totalOnlineUserCount int = 0
-	for rows.Next() {
-		var usename string
-		var total, idle, active float64
-
-		err = rows.Scan(&usename, &total, &idle, &active)
-
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-
-		ch <- prometheus.MustNewConstMetric(totalPerUserDesc, prometheus.GaugeValue, total, usename)
-		ch <- prometheus.MustNewConstMetric(idlePerUserDesc, prometheus.GaugeValue, idle, usename)
-		ch <- prometheus.MustNewConstMetric(activePerUserDesc, prometheus.GaugeValue, active, usename)
-
-		totalOnlineUserCount++
-	}
-
-	ch <- prometheus.MustNewConstMetric(totalCountOnlineUsersDesc, prometheus.GaugeValue, float64(totalOnlineUserCount))
-
-	return combineErr(errs...)
-}
-
-func scrapeLoadByClient(db *sql.DB, ch chan<- prometheus.Metric, ver int) error {
-	querySql := connectionsByClientAddressSql_V6
-	if ver < 6 {
-		querySql = connectionsByClientAddressSql_V5
-	}
-
-	rows, err := db.Query(querySql)
-
-	if err != nil {
-		return err
-	}
-
-	defer rows.Close()
-
-	errs := make([]error, 0)
-
-	var totalClientCount int = 0
-	for rows.Next() {
-		var client sql.NullString
-		var total, idle, active float64
-
-		err = rows.Scan(&client, &total, &idle, &active)
-
-		if err != nil {
-			errs = append(errs, err)
-		}
-
-		ch <- prometheus.MustNewConstMetric(totalPerClientDesc, prometheus.GaugeValue, total, client.String)
-		ch <- prometheus.MustNewConstMetric(idlePerClientDesc, prometheus.GaugeValue, idle, client.String)
-		ch <- prometheus.MustNewConstMetric(activePerClientDesc, prometheus.GaugeValue, active, client.String)
-
-		totalClientCount++
-	}
-
-	ch <- prometheus.MustNewConstMetric(totalCountClientDesc, prometheus.GaugeValue, float64(totalClientCount))
-
-	return combineErr(errs...)
+	ch <- prometheus.MustNewConstMetric(countDesc, prometheus.GaugeValue, float64(groups))
+	return nil
 }

@@ -1,62 +1,77 @@
 package collector
 
 import (
+	"context"
 	"database/sql"
-	"errors"
 
 	"github.com/prometheus/client_golang/prometheus"
-	logger "github.com/prometheus/common/log"
 )
 
 /**
- *  连接数量抓取器
+ * Connection count scraper.
+ *
+ * WHPG/GP7 (PostgreSQL 12) removed pg_stat_activity.waiting; a session is
+ * regarded as waiting when it is active and waits on a lock or on the
+ * resource manager (same rule as WarehousePG Enterprise Manager). Only client
+ * backends are counted on 7.x so that background processes are not reported
+ * as connections.
  */
 
 const (
-	connectionsSql_V6 = `select 
-                         count(*) total, 
-                         count(*) filter(where state<>'active') idle, 
-                         count(*) filter(where state='active') active,
-                         count(*) filter(where state='active' and not waiting) running,
-                         count(*) filter(where state='active' and waiting) waiting
-						 from pg_stat_activity where pid <> pg_backend_pid();`
-	connectionsSql_V5 = `select 
-                         count(*) total, 
-                         count(*) filter(where current_query='<IDLE>') idle, 
-                         count(*) filter(where current_query<>'<IDLE>') active,
-                         count(*) filter(where current_query<>'<IDLE>' and not waiting) running,
-                         count(*) filter(where current_query<>'<IDLE>' and waiting) waiting
-                         from pg_stat_activity where procpid <> pg_backend_pid();`
+	waitEventTypesV7 = `('Lock', 'LWLock', 'BufferPin', 'ResourceGroup', 'ResourceQueue')`
+
+	connectionsSql_V7 = `SELECT
+		  count(*) total,
+		  count(*) FILTER (WHERE state <> 'active') idle,
+		  count(*) FILTER (WHERE state = 'active') active,
+		  count(*) FILTER (WHERE state = 'active' AND COALESCE(wait_event_type, '') NOT IN ` + waitEventTypesV7 + `) running,
+		  count(*) FILTER (WHERE state = 'active' AND wait_event_type IN ` + waitEventTypesV7 + `) waiting
+		FROM pg_stat_activity
+		WHERE pid <> pg_backend_pid() AND backend_type = 'client backend'`
+	connectionsSql_V6 = `SELECT
+		  count(*) total,
+		  count(*) FILTER (WHERE state <> 'active') idle,
+		  count(*) FILTER (WHERE state = 'active') active,
+		  count(*) FILTER (WHERE state = 'active' AND NOT waiting) running,
+		  count(*) FILTER (WHERE state = 'active' AND waiting) waiting
+		FROM pg_stat_activity WHERE pid <> pg_backend_pid()`
+	connectionsSql_V5 = `SELECT
+		  count(*) total,
+		  sum(CASE WHEN current_query = '<IDLE>' THEN 1 ELSE 0 END) idle,
+		  sum(CASE WHEN current_query <> '<IDLE>' THEN 1 ELSE 0 END) active,
+		  sum(CASE WHEN current_query <> '<IDLE>' AND NOT waiting THEN 1 ELSE 0 END) running,
+		  sum(CASE WHEN current_query <> '<IDLE>' AND waiting THEN 1 ELSE 0 END) waiting
+		FROM pg_stat_activity WHERE procpid <> pg_backend_pid()`
 )
 
 var (
 	currentConnDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, subSystemCluster, "total_connections"),
-		"Current connections of GreenPlum cluster at scrape time",
+		"Current connections of the cluster at scrape time",
 		nil, nil,
 	)
 
 	idleConnDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, subSystemCluster, "idle_connections"),
-		"Idle connections of GreenPlum cluster at scape time",
+		"Idle connections of the cluster at scrape time",
 		nil, nil,
 	)
 
 	activeConnDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, subSystemCluster, "active_connections"),
-		"Active connections of GreenPlum cluster at scape time",
+		"Active connections of the cluster at scrape time",
 		nil, nil,
 	)
 
 	runningConnDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, subSystemCluster, "running_connections"),
-		"Running sql count of GreenPlum cluster at scape time",
+		"Active connections that are not waiting at scrape time",
 		nil, nil,
 	)
 
 	queuingConnDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, subSystemCluster, "waiting_connections"),
-		"Waiting sql count of GreenPlum cluster at scape time",
+		"Active connections waiting on a lock or the resource manager at scrape time",
 		nil, nil,
 	)
 )
@@ -67,42 +82,29 @@ func NewConnectionsScraper() Scraper {
 
 type connectionsScraper struct{}
 
-func (connectionsScraper) Name() string {
-	return "connections_scraper"
-}
+func (connectionsScraper) Name() string { return "connections" }
 
-func (connectionsScraper) Scrape(db *sql.DB, ch chan<- prometheus.Metric, ver int) error {
-	querySql := connectionsSql_V6
-	if ver < 6 {
+func (connectionsScraper) Help() string { return "total/idle/active/running/waiting connections" }
+
+func (connectionsScraper) Scrape(ctx context.Context, db *sql.DB, ch chan<- prometheus.Metric, ver int) error {
+	querySql := connectionsSql_V7
+	switch {
+	case ver < 6:
 		querySql = connectionsSql_V5
+	case ver < 7:
+		querySql = connectionsSql_V6
 	}
 
-	rows, err := db.Query(querySql)
-	logger.Infof("Query Database: %s", querySql)
-
-	if err != nil {
+	var total, idle, active, running, waiting sql.NullFloat64
+	if err := queryOne(ctx, db, querySql, &total, &idle, &active, &running, &waiting); err != nil {
 		return err
 	}
 
-	defer rows.Close()
+	ch <- prometheus.MustNewConstMetric(currentConnDesc, prometheus.GaugeValue, total.Float64)
+	ch <- prometheus.MustNewConstMetric(idleConnDesc, prometheus.GaugeValue, idle.Float64)
+	ch <- prometheus.MustNewConstMetric(activeConnDesc, prometheus.GaugeValue, active.Float64)
+	ch <- prometheus.MustNewConstMetric(runningConnDesc, prometheus.GaugeValue, running.Float64)
+	ch <- prometheus.MustNewConstMetric(queuingConnDesc, prometheus.GaugeValue, waiting.Float64)
 
-	for rows.Next() {
-		var total, idle, active, running, waiting float64
-
-		err = rows.Scan(&total, &idle, &active, &running, &waiting)
-
-		if err != nil {
-			return err
-		}
-
-		ch <- prometheus.MustNewConstMetric(currentConnDesc, prometheus.GaugeValue, total)
-		ch <- prometheus.MustNewConstMetric(idleConnDesc, prometheus.GaugeValue, idle)
-		ch <- prometheus.MustNewConstMetric(activeConnDesc, prometheus.GaugeValue, active)
-		ch <- prometheus.MustNewConstMetric(runningConnDesc, prometheus.GaugeValue, running)
-		ch <- prometheus.MustNewConstMetric(queuingConnDesc, prometheus.GaugeValue, waiting)
-
-		return nil
-	}
-
-	return errors.New("connections not found")
+	return nil
 }
