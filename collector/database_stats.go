@@ -11,8 +11,6 @@ import (
  * Per database statistics of the coordinator (pg_stat_database) and the
  * transaction ID age of every database (max over coordinator and segments,
  * used to watch XID wraparound).
- *
- * WEM: transactions_count.sql (whpg.transactions.total_executed)
  */
 
 const (
@@ -56,7 +54,7 @@ var (
 
 	transactionsTotalDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, subSystemCluster, "transactions_total"),
-		"Total number of committed and rolled back transactions of all databases (WEM whpg.transactions.total_executed)",
+		"Total number of committed and rolled back transactions of all databases",
 		nil, nil,
 	)
 )

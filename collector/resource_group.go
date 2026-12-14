@@ -9,7 +9,7 @@ import (
 )
 
 /**
- * Resource group scraper (WEM: resgroup_status.sql, resgroup_status_per_host.sql).
+ * Resource group scraper (gp_toolkit.gp_resgroup_status / gp_resgroup_status_per_host).
  * Only runs when gp_resource_manager is 'group' (GP6) or 'group' / 'group-v2' (WHPG 7).
  */
 

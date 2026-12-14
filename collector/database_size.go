@@ -28,7 +28,7 @@ var (
 
 	databaseSizeBytesDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, subSystemNode, "database_size_bytes"),
-		"Size of each database in bytes (gp_toolkit.gp_size_of_database, WEM whpg.db.size)",
+		"Size of each database in bytes (gp_toolkit.gp_size_of_database)",
 		[]string{"dbname"}, nil,
 	)
 

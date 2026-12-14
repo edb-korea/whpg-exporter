@@ -8,13 +8,12 @@ import (
 )
 
 /**
- * Data skew scraper (WEM: data_skew_cv.sql).
+ * Data skew scraper.
  *
  * Coefficient of variation (stddev / avg) of the number of pg_class entries
- * per segment of the database the exporter is connected to. It is the same
- * figure WEM shows as whpg.data_skew.cv; it detects catalog / object count
- * imbalance between segments, not row level data skew of a table (see the
- * table_skew scraper for that).
+ * per segment of the database the exporter is connected to. It detects
+ * catalog / object count imbalance between segments, not row level data skew
+ * of a table (see the table_skew scraper for that).
  */
 
 const (
@@ -26,7 +25,7 @@ const (
 var (
 	dataSkewCvDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, subSystemCluster, "data_skew_cv"),
-		"Coefficient of variation of pg_class entries per segment (WEM whpg.data_skew.cv)",
+		"Coefficient of variation of pg_class entries per segment",
 		nil, nil,
 	)
 )
@@ -39,7 +38,9 @@ type dataSkewScraper struct{}
 
 func (dataSkewScraper) Name() string { return "data_skew" }
 
-func (dataSkewScraper) Help() string { return "WEM style catalog skew coefficient of variation" }
+func (dataSkewScraper) Help() string {
+	return "catalog (pg_class) skew coefficient of variation between segments"
+}
 
 func (dataSkewScraper) Scrape(ctx context.Context, db *sql.DB, ch chan<- prometheus.Metric, ver int) error {
 	var cv float64

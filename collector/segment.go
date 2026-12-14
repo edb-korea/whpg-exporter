@@ -10,8 +10,7 @@ import (
 
 /**
  * Segment scraper: status / role / mode of every segment (from
- * gp_segment_configuration), segment and coordinator counts (the same
- * figures WarehousePG Enterprise Manager shows on its dashboard) and the free
+ * gp_segment_configuration), segment and coordinator counts and the free
  * disk space of every segment host.
  */
 
@@ -22,7 +21,7 @@ const (
 	segmentDiskFreeSizeSql = `SELECT trim(dfhostname) AS segment_hostname, min(dfspace)::float8/(1024*1024) AS segment_disk_free_gb
 	                          FROM gp_toolkit.gp_disk_free GROUP BY trim(dfhostname)`
 
-	// WEM: segment_counts.sql + coordinator_counts.sql
+	// segment and coordinator counts
 	segmentCountsSql = `
 		SELECT
 		  count(*) FILTER (WHERE content >= 0 AND role = 'p' AND status = 'u'),

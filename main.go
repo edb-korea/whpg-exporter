@@ -59,7 +59,7 @@ var allScrapers = []struct {
 	{collector.NewUsersScraper(), false},
 	{collector.NewBgWriterStateScraper(), false},
 
-	// added: metrics of WarehousePG Enterprise Manager (WEM) and more
+	// added scrapers
 	{collector.NewQueryActivityScraper(), true},
 	{collector.NewResourceGroupScraper(), true},
 	{collector.NewResourceQueueScraper(), true},

@@ -11,7 +11,7 @@ import (
  * Table health scraper (connects to every database).
  *
  * 7.x : bloat from the dead tuple ratio of pg_stat_all_tables, which is
- *       cluster aware on WHPG 7 for heap, AO and AOCO tables (same method as WEM).
+ *       cluster aware on WHPG 7 for heap, AO and AOCO tables.
  *       Number of tables without statistics (never analyzed).
  * 6.x : gp_toolkit.gp_bloat_diag (heap tables), reported as the upstream metric
  *       greenplum_server_database_table_bloat_list.

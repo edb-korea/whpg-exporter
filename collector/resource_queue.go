@@ -8,7 +8,7 @@ import (
 )
 
 /**
- * Resource queue scraper (gp_toolkit.gp_resqueue_status, also used by WEM).
+ * Resource queue scraper (gp_toolkit.gp_resqueue_status).
  * Only runs when gp_resource_manager is 'queue'.
  */
 

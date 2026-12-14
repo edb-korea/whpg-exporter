@@ -9,7 +9,7 @@ import (
 )
 
 /**
- * Spill (workfile) scraper (WEM: spill_file_db_details.sql, spill_file_seg_details.sql).
+ * Spill (workfile) scraper (gp_toolkit.gp_workfile_entries).
  * Reports the workfiles currently in use by running queries.
  */
 
@@ -31,25 +31,25 @@ const (
 var (
 	spillDBFilesDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, subSystemSpill, "files"),
-		"Number of spill (work) files in use per database (WEM whpg.spill.files_total)",
+		"Number of spill (work) files in use per database",
 		[]string{"dbname"}, nil,
 	)
 
 	spillDBBytesDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, subSystemSpill, "bytes"),
-		"Size of spill (work) files in use per database (WEM whpg.spill.bytes_total)",
+		"Size of spill (work) files in use per database",
 		[]string{"dbname"}, nil,
 	)
 
 	spillSegFilesDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, subSystemSpill, "segment_files"),
-		"Number of spill (work) files in use per primary segment (WEM whpg.spill.files_by_segment)",
+		"Number of spill (work) files in use per primary segment",
 		[]string{"content", "hostname"}, nil,
 	)
 
 	spillSegBytesDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, subSystemSpill, "segment_bytes"),
-		"Size of spill (work) files in use per primary segment (WEM whpg.spill.bytes_by_segment)",
+		"Size of spill (work) files in use per primary segment",
 		[]string{"content", "hostname"}, nil,
 	)
 )

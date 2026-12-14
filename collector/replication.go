@@ -10,8 +10,7 @@ import (
 
 /**
  * Replication scraper: WAL replication between every primary and its mirror
- * and between the coordinator and the standby (gp_stat_replication, also used
- * by WEM).
+ * and between the coordinator and the standby (gp_stat_replication).
  */
 
 const (

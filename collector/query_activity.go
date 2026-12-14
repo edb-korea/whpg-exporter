@@ -9,7 +9,7 @@ import (
 )
 
 /**
- * Query activity scraper (WEM: user_queries_state_count.sql, query_duration.sql)
+ * Query activity scraper (pg_stat_activity)
  *
  *  - sessions by state (active / idle / idle in transaction / ...)
  *  - blocked (waiting on a lock), waiting (any wait event), long running queries
@@ -58,7 +58,7 @@ const (
 		WHERE state = 'active' AND waiting AND pid <> pg_backend_pid()
 		GROUP BY 1`
 
-	// WEM: query_duration.sql
+	// longest running active query per database and user
 	queryMaxDurationSql_V7 = `
 		SELECT COALESCE(datname, '_background'), COALESCE(usename, '_background'),
 		       COALESCE(max(EXTRACT(EPOCH FROM now() - query_start)), 0)::float
@@ -76,25 +76,25 @@ const (
 var (
 	sessionsDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, subSystemCluster, "sessions"),
-		"Number of client sessions by state (WEM whpg.queries.*)",
+		"Number of client sessions by state",
 		[]string{"state"}, nil,
 	)
 
 	queriesBlockedDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, subSystemCluster, "queries_blocked"),
-		"Number of active queries waiting on a lock (WEM whpg.queries.blocked)",
+		"Number of active queries waiting on a lock",
 		nil, nil,
 	)
 
 	queriesInWaitDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, subSystemCluster, "queries_in_wait"),
-		"Number of active queries waiting on any wait event (WEM whpg.queries.in_wait)",
+		"Number of active queries waiting on any wait event",
 		nil, nil,
 	)
 
 	queriesLongRunningDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, subSystemCluster, "queries_long_running"),
-		"Number of active queries running longer than the threshold (WEM whpg.queries.long_running_120s)",
+		"Number of active queries running longer than the threshold",
 		[]string{"threshold_seconds"}, nil,
 	)
 
@@ -112,7 +112,7 @@ var (
 
 	queryMaxDurationDesc = prometheus.NewDesc(
 		prometheus.BuildFQName(namespace, subSystemQuery, "max_duration_seconds"),
-		"Duration of the longest running active query per database and user (WEM whpg.query.max_duration_seconds)",
+		"Duration of the longest running active query per database and user",
 		[]string{"datname", "usename"}, nil,
 	)
 )

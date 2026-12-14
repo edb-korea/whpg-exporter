@@ -12,7 +12,7 @@ import (
  *
  * WHPG/GP7 (PostgreSQL 12) removed pg_stat_activity.waiting; a session is
  * regarded as waiting when it is active and waits on a lock or on the
- * resource manager (same rule as WarehousePG Enterprise Manager). Only client
+ * resource manager. Only client
  * backends are counted on 7.x so that background processes are not reported
  * as connections.
  */
