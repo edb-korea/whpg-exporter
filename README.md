@@ -1,6 +1,6 @@
-# WarehousePG / Greenplum Exporter
+# WarehousePG Exporter
 
-WarehousePG(WHPG) 7.x와 Greenplum 6.x를 위한 Prometheus exporter입니다.
+WarehousePG(WHPG) 7.x을 위한 Prometheus exporter입니다.
 
 > **원본 소스**
 > 이 저장소는 [tangyibo/greenplum_exporter](https://github.com/tangyibo/greenplum_exporter)
